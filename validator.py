@@ -1,16 +1,10 @@
 
 import sqlglot
 from sqlglot import exp
+from database_manager import get_allowed_tables
 
 
-ALLOWED_TABLES = {
-    "customers",
-    "products",
-    "orders"
-}
-
-
-def validate_sql(sql_query):
+def validate_sql(sql_query, database="sample"):
 
     if not isinstance(sql_query, str):
         return False
@@ -20,6 +14,8 @@ def validate_sql(sql_query):
 
     if len(sql_query) > 10000:
         return False
+
+    allowed_tables = get_allowed_tables(database)
 
     try:
 
@@ -51,16 +47,14 @@ def validate_sql(sql_query):
             if isinstance(node, forbidden_types):
                 return False
 
-        tables = list(
-            statement.find_all(exp.Table)
-        )
+        tables = list(statement.find_all(exp.Table))
 
         if not tables:
             return False
 
         for table in tables:
 
-            if table.name.lower() not in ALLOWED_TABLES:
+            if table.name.lower() not in allowed_tables:
                 return False
 
             if table.db and table.db.lower() != "main":
@@ -72,4 +66,5 @@ def validate_sql(sql_query):
         return True
 
     except sqlglot.errors.ParseError:
+
         return False
