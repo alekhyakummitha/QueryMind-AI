@@ -9,6 +9,15 @@ from query import execute_query
 from schema import get_database_schema
 from visualizer import visualize_data
 
+from file_upload import process_uploaded_file
+
+from upload_database import (
+    create_upload_database,
+    delete_upload_database
+)
+
+
+# Page configuration
 
 st.set_page_config(
     page_title="QueryMind AI",
@@ -17,11 +26,16 @@ st.set_page_config(
 )
 
 
+# Available databases
+
 DATABASE_LABELS = {
     "sample": "Sample E-Commerce Database",
-    "olist": "Real-World Olist E-Commerce"
+    "olist": "Real-World Olist E-Commerce",
+    "uploaded": "Upload Your Own Dataset"
 }
 
+
+# Example questions
 
 EXAMPLES = {
     "sample": [
@@ -41,15 +55,29 @@ EXAMPLES = {
         "Which payment methods are most popular?",
         "Show orders by status",
         "Show the top 10 sellers by revenue"
+    ],
+
+    "uploaded": [
+        "How many records are there?",
+        "Show the first 10 records",
+        "Summarize the numeric columns"
     ]
 }
 
+
+# Initialize session state
 
 if "question" not in st.session_state:
     st.session_state.question = ""
 
 if "response" not in st.session_state:
     st.session_state.response = None
+
+if "uploaded_database_path" not in st.session_state:
+    st.session_state.uploaded_database_path = None
+
+if "uploaded_filename" not in st.session_state:
+    st.session_state.uploaded_filename = None
 
 
 def reset_response():
@@ -58,7 +86,8 @@ def reset_response():
     st.session_state.response = None
 
 
-@st.cache_data(ttl=300)
+# Dashboard metrics
+
 def get_metrics(database):
 
     def scalar(sql):
@@ -67,6 +96,24 @@ def get_metrics(database):
             sql,
             database=database
         )[0][0]
+
+    if database == "uploaded":
+
+        records = scalar(
+            "SELECT COUNT(*) FROM uploaded_data"
+        )
+
+        columns, _ = execute_query(
+            "SELECT * FROM uploaded_data LIMIT 0",
+            include_columns=True,
+            database="uploaded"
+        )
+
+        return [
+            ("Records", f"{records:,}"),
+            ("Columns", f"{len(columns):,}"),
+            ("Tables", "1")
+        ]
 
     if database == "sample":
 
@@ -119,6 +166,8 @@ def get_metrics(database):
     ]
 
 
+# Sidebar
+
 with st.sidebar:
 
     st.header("Explore QueryMind")
@@ -131,7 +180,124 @@ with st.sidebar:
         on_change=reset_response
     )
 
+    # File upload interface
+
+    if database == "uploaded":
+
+        st.divider()
+
+        st.subheader("Upload Dataset")
+
+        uploaded_file = st.file_uploader(
+            "Choose a CSV or Excel file",
+            type=["csv", "xlsx"]
+        )
+
+        st.caption("Maximum file size: 10 MB")
+
+        st.caption(
+            "Maximum 100,000 rows and 100 columns."
+        )
+
+        st.warning(
+            "Use non-sensitive data. Column names "
+            "and questions are sent to the AI provider."
+        )
+
+        if st.button("Process Dataset"):
+
+            if uploaded_file is None:
+
+                st.warning("Please select a file.")
+
+            else:
+
+                try:
+
+                    with st.spinner(
+                        "Processing your dataset..."
+                    ):
+
+                        dataframe = process_uploaded_file(
+                            uploaded_file
+                        )
+
+                        new_path = create_upload_database(
+                            dataframe
+                        )
+
+                        old_path = st.session_state.get(
+                            "uploaded_database_path"
+                        )
+
+                        st.session_state.uploaded_database_path = (
+                            str(new_path)
+                        )
+
+                        st.session_state.uploaded_filename = (
+                            uploaded_file.name
+                        )
+
+                        reset_response()
+
+                        if old_path:
+
+                            try:
+
+                                delete_upload_database(
+                                    old_path
+                                )
+
+                            except OSError:
+
+                                st.warning(
+                                    "Previous dataset cleanup failed."
+                                )
+
+                    st.success(
+                        "Dataset loaded successfully!"
+                    )
+
+                except Exception as error:
+
+                    st.error(
+                        f"Upload error: {error}"
+                    )
+
+        if st.session_state.get(
+            "uploaded_database_path"
+        ):
+
+            st.caption(
+                "Current dataset: "
+                + st.session_state.uploaded_filename
+            )
+
+            if st.button("Remove Dataset"):
+
+                try:
+
+                    delete_upload_database(
+                        st.session_state.uploaded_database_path
+                    )
+
+                    st.session_state.uploaded_database_path = None
+
+                    st.session_state.uploaded_filename = None
+
+                    reset_response()
+
+                    st.rerun()
+
+                except Exception as error:
+
+                    st.error(
+                        f"Cleanup error: {error}"
+                    )
+
     st.divider()
+
+    # Example questions
 
     st.subheader("Example Questions")
 
@@ -140,30 +306,46 @@ with st.sidebar:
         if st.button(example):
 
             st.session_state.question = example
+
             st.session_state.response = None
 
     st.divider()
 
+    # Database schema
+
     with st.expander("Database Schema"):
 
-        try:
-
-            st.code(
-                get_database_schema(database),
-                language="sql"
+        if (
+            database == "uploaded"
+            and not st.session_state.get(
+                "uploaded_database_path"
             )
+        ):
 
-        except Exception as error:
+            st.info("Upload a dataset first.")
 
-            st.error(str(error))
+        else:
+
+            try:
+
+                st.code(
+                    get_database_schema(database),
+                    language="sql"
+                )
+
+            except Exception as error:
+
+                st.error(str(error))
 
     st.divider()
 
     st.caption(
         "Powered by Python, SQLite, Groq, "
-        "SQLGlot, Pandas and Streamlit."
+        "SQLGlot, Pandas, Openpyxl and Streamlit."
     )
 
+
+# Main dashboard
 
 st.title("🧠 QueryMind AI")
 
@@ -177,6 +359,8 @@ st.write(
 )
 
 
+# Dataset information
+
 if database == "olist":
 
     st.info(
@@ -185,10 +369,32 @@ if database == "olist":
         "Monetary values are in BRL."
     )
 
+elif database == "uploaded":
+
+    if not st.session_state.get(
+        "uploaded_database_path"
+    ):
+
+        st.info(
+            "Upload a CSV or Excel dataset "
+            "using the sidebar to get started."
+        )
+
+        st.stop()
+
+    st.info(
+        "Exploring your uploaded dataset: "
+        + st.session_state.uploaded_filename
+    )
+
 else:
 
-    st.info("Exploring the sample e-commerce database.")
+    st.info(
+        "Exploring the sample e-commerce database."
+    )
 
+
+# Display dashboard metrics
 
 try:
 
@@ -212,12 +418,16 @@ except Exception as error:
 st.divider()
 
 
+# User question
+
 question = st.text_input(
     "Ask your database",
     key="question",
-    placeholder="Ask a business question..."
+    placeholder="Ask a question about your data..."
 )
 
+
+# AI SQL generation and execution
 
 if st.button(
     "Generate & Execute SQL",
@@ -245,41 +455,45 @@ if st.button(
                     database
                 )
 
-            if validate_sql(sql_query, database):
-
-                columns, results = execute_query(
+                if validate_sql(
                     sql_query,
-                    include_columns=True,
-                    database=database
-                )
+                    database
+                ):
 
-                elapsed_time = (
-                    time.perf_counter() - start_time
-                )
+                    columns, results = execute_query(
+                        sql_query,
+                        include_columns=True,
+                        database=database
+                    )
 
-                dataframe = pd.DataFrame(
-                    results,
-                    columns=columns
-                )
+                    elapsed_time = (
+                        time.perf_counter()
+                        - start_time
+                    )
 
-                st.session_state.response = {
-                    "question": question,
-                    "sql": sql_query,
-                    "data": dataframe,
-                    "time": elapsed_time,
-                    "database": database
-                }
+                    dataframe = pd.DataFrame(
+                        results,
+                        columns=columns
+                    )
 
-            else:
+                    st.session_state.response = {
+                        "question": question,
+                        "sql": sql_query,
+                        "data": dataframe,
+                        "time": elapsed_time,
+                        "database": database
+                    }
 
-                st.code(
-                    sql_query,
-                    language="sql"
-                )
+                else:
 
-                st.error(
-                    "Invalid or unsafe SQL query."
-                )
+                    st.code(
+                        sql_query,
+                        language="sql"
+                    )
+
+                    st.error(
+                        "Invalid or unsafe SQL query."
+                    )
 
         except Exception as error:
 
@@ -287,6 +501,8 @@ if st.button(
                 f"Application error: {error}"
             )
 
+
+# Display query results
 
 response = st.session_state.response
 
@@ -330,7 +546,11 @@ if (
             f"{len(dataframe)} record(s) returned."
         )
 
+        # Automatic data visualization
+
         visualize_data(dataframe)
+
+        # CSV download
 
         csv_data = dataframe.to_csv(
             index=False

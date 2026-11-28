@@ -1,6 +1,9 @@
 
 import sqlite3
+import streamlit as st
+
 from pathlib import Path
+from upload_database import UPLOAD_ROOT
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -14,12 +17,39 @@ DATABASES = {
 
 def get_database_path(database="sample"):
 
-    if database not in DATABASES:
+    if database == "uploaded":
+
+        uploaded_path = st.session_state.get(
+            "uploaded_database_path"
+        )
+
+        if not uploaded_path:
+            raise ValueError(
+                "Please upload a dataset first."
+            )
+
+        database_path = Path(uploaded_path).resolve()
+
+        if (
+            database_path.name != "uploaded.db"
+            or database_path.parent.parent
+            != UPLOAD_ROOT.resolve()
+        ):
+
+            raise ValueError(
+                "Invalid uploaded database path."
+            )
+
+    elif database in DATABASES:
+
+        database_path = DATABASES[database]
+
+    else:
+
         raise ValueError("Unsupported database.")
 
-    database_path = DATABASES[database]
-
     if not database_path.is_file():
+
         raise FileNotFoundError(
             f"Database not found: {database_path.name}"
         )
@@ -75,4 +105,5 @@ if __name__ == "__main__":
         for table in sorted(
             get_allowed_tables(database)
         ):
+
             print(table)
