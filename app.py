@@ -1,19 +1,21 @@
 
-import time
 import streamlit as st
 import pandas as pd
 
-from llm import generate_sql
-from validator import validate_sql
+from router import run_smart_agent
 from query import execute_query
 from schema import get_database_schema
 from visualizer import visualize_data
-
 from file_upload import process_uploaded_file
 
 from upload_database import (
     create_upload_database,
     delete_upload_database
+)
+
+from weather_etl import (
+    run_etl,
+    initialize_database
 )
 
 
@@ -31,7 +33,8 @@ st.set_page_config(
 DATABASE_LABELS = {
     "sample": "Sample E-Commerce Database",
     "olist": "Real-World Olist E-Commerce",
-    "uploaded": "Upload Your Own Dataset"
+    "uploaded": "Upload Your Own Dataset",
+    "weather": "Live Weather Analytics"
 }
 
 
@@ -43,7 +46,9 @@ EXAMPLES = {
         "Show revenue by product",
         "Which customer spent the most money?",
         "How many units were sold?",
-        "Show average product price"
+        "Show average product price",
+        "What tables and columns are available?",
+        "How many records are in each table?"
     ],
 
     "olist": [
@@ -54,13 +59,25 @@ EXAMPLES = {
         "What is the average delivery time?",
         "Which payment methods are most popular?",
         "Show orders by status",
-        "Show the top 10 sellers by revenue"
+        "Show the top 10 sellers by revenue",
+        "What tables are available?",
+        "How many records are in each table?"
     ],
 
     "uploaded": [
         "How many records are there?",
         "Show the first 10 records",
-        "Summarize the numeric columns"
+        "Summarize the numeric columns",
+        "What columns are available?"
+    ],
+
+    "weather": [
+        "Which city has the highest latest temperature?",
+        "Compare the latest temperatures across cities",
+        "Which city has the highest latest humidity?",
+        "Show the latest wind speed for each city",
+        "Show temperature history for Jersey City",
+        "When was the weather data last updated?"
     ]
 }
 
@@ -83,10 +100,11 @@ if "uploaded_filename" not in st.session_state:
 def reset_response():
 
     st.session_state.question = ""
+
     st.session_state.response = None
 
 
-# Dashboard metrics
+# Database metrics
 
 def get_metrics(database):
 
@@ -96,6 +114,51 @@ def get_metrics(database):
             sql,
             database=database
         )[0][0]
+
+
+    if database == "weather":
+
+        cities = scalar(
+            "SELECT COUNT(DISTINCT city) FROM weather"
+        )
+
+        records = scalar(
+            "SELECT COUNT(*) FROM weather"
+        )
+
+        latest_update = scalar(
+            "SELECT MAX(fetched_at) FROM weather"
+        )
+
+        average_temperature = scalar("""
+            SELECT AVG(w.temperature_c)
+            FROM weather w
+            WHERE w.observation_time = (
+                SELECT MAX(w2.observation_time)
+                FROM weather w2
+                WHERE w2.city = w.city
+            )
+        """)
+
+        temperature = (
+            f"{average_temperature:.1f} °C"
+            if average_temperature is not None
+            else "N/A"
+        )
+
+        updated = (
+            latest_update[:16].replace("T", " ") + " UTC"
+            if latest_update
+            else "Not updated"
+        )
+
+        return [
+            ("Cities", f"{cities:,}"),
+            ("Weather Records", f"{records:,}"),
+            ("Avg. Latest Temperature", temperature),
+            ("Last Stored Update", updated)
+        ]
+
 
     if database == "uploaded":
 
@@ -114,6 +177,7 @@ def get_metrics(database):
             ("Columns", f"{len(columns):,}"),
             ("Tables", "1")
         ]
+
 
     if database == "sample":
 
@@ -139,6 +203,7 @@ def get_metrics(database):
             ("Products", f"{products:,}"),
             ("Revenue", f"${revenue:,.2f}")
         ]
+
 
     customers = scalar("""
         SELECT COUNT(DISTINCT customer_unique_id)
@@ -180,7 +245,58 @@ with st.sidebar:
         on_change=reset_response
     )
 
-    # File upload interface
+
+    # Weather data integration
+
+    if database == "weather":
+
+        st.divider()
+
+        st.subheader("Weather Data")
+
+        try:
+
+            initialize_database()
+
+        except Exception as error:
+
+            st.error(f"Weather database error: {error}")
+
+            st.stop()
+
+        if st.button(
+            "Refresh Live Data",
+            use_container_width=True
+        ):
+
+            try:
+
+                with st.spinner(
+                    "Fetching latest weather data..."
+                ):
+
+                    run_etl()
+
+                reset_response()
+
+                st.info(
+                    "Refresh attempt completed. "
+                    "Check the terminal for ETL results."
+                )
+
+            except Exception as error:
+
+                st.error(f"Refresh failed: {error}")
+
+        st.caption("Source: Open-Meteo API")
+
+        st.caption(
+            "Weather estimates are collected through "
+            "manual refresh or the running scheduler."
+        )
+
+
+    # CSV and Excel upload
 
     if database == "uploaded":
 
@@ -260,9 +376,8 @@ with st.sidebar:
 
                 except Exception as error:
 
-                    st.error(
-                        f"Upload error: {error}"
-                    )
+                    st.error(f"Upload error: {error}")
+
 
         if st.session_state.get(
             "uploaded_database_path"
@@ -291,13 +406,12 @@ with st.sidebar:
 
                 except Exception as error:
 
-                    st.error(
-                        f"Cleanup error: {error}"
-                    )
+                    st.error(f"Cleanup error: {error}")
 
-    st.divider()
 
     # Example questions
+
+    st.divider()
 
     st.subheader("Example Questions")
 
@@ -309,9 +423,10 @@ with st.sidebar:
 
             st.session_state.response = None
 
-    st.divider()
 
     # Database schema
+
+    st.divider()
 
     with st.expander("Database Schema"):
 
@@ -337,11 +452,33 @@ with st.sidebar:
 
                 st.error(str(error))
 
+
+    # Available AI tools
+
+    st.divider()
+
+    with st.expander("Available AI Tools"):
+
+        st.markdown("""
+        **SQL Query Tool**
+
+        Generates, validates and executes SQL queries.
+
+        **Schema Inspection Tool**
+
+        Inspects database tables and columns.
+
+        **Database Summary Tool**
+
+        Calculates record counts for available tables.
+        """)
+
+
     st.divider()
 
     st.caption(
-        "Powered by Python, SQLite, Groq, "
-        "SQLGlot, Pandas, Openpyxl and Streamlit."
+        "Powered by Python, SQLite, Groq, SQLGlot, "
+        "Pandas, Openpyxl, Requests and Streamlit."
     )
 
 
@@ -350,16 +487,17 @@ with st.sidebar:
 st.title("🧠 QueryMind AI")
 
 st.subheader(
-    "AI-Powered Business Intelligence Assistant"
+    "Agentic AI Business Intelligence Assistant"
 )
 
 st.write(
     "Explore databases using natural language "
-    "without writing SQL."
+    "with intelligent tool selection and "
+    "self-correcting SQL generation."
 )
 
 
-# Dataset information
+# Selected database information
 
 if database == "olist":
 
@@ -387,6 +525,14 @@ elif database == "uploaded":
         + st.session_state.uploaded_filename
     )
 
+elif database == "weather":
+
+    st.info(
+        "Explore weather estimates from Open-Meteo. "
+        "Use Refresh Live Data to retrieve the "
+        "latest available information."
+    )
+
 else:
 
     st.info(
@@ -394,15 +540,18 @@ else:
     )
 
 
-# Display dashboard metrics
+# Display database metrics
 
 try:
 
     metrics = get_metrics(database)
 
-    columns = st.columns(len(metrics))
+    metric_columns = st.columns(len(metrics))
 
-    for column, metric in zip(columns, metrics):
+    for column, metric in zip(
+        metric_columns,
+        metrics
+    ):
 
         label, value = metric
 
@@ -415,10 +564,28 @@ except Exception as error:
     st.stop()
 
 
-st.divider()
+# Check weather records
+
+if database == "weather":
+
+    weather_count = execute_query(
+        "SELECT COUNT(*) FROM weather",
+        database="weather"
+    )[0][0]
+
+    if weather_count == 0:
+
+        st.warning(
+            "No weather records available yet. "
+            "Click Refresh Live Data to collect data."
+        )
+
+        st.stop()
 
 
 # User question
+
+st.divider()
 
 question = st.text_input(
     "Ask your database",
@@ -427,10 +594,10 @@ question = st.text_input(
 )
 
 
-# AI SQL generation and execution
+# Smart AI agent execution
 
 if st.button(
-    "Generate & Execute SQL",
+    "Run AI Agent",
     type="primary"
 ):
 
@@ -444,121 +611,225 @@ if st.button(
 
         try:
 
-            start_time = time.perf_counter()
-
             with st.spinner(
-                "Analyzing your question..."
+                "AI agent is selecting and executing a tool..."
             ):
 
-                sql_query = generate_sql(
+                output = run_smart_agent(
                     question,
                     database
                 )
 
-                if validate_sql(
-                    sql_query,
-                    database
-                ):
-
-                    columns, results = execute_query(
-                        sql_query,
-                        include_columns=True,
-                        database=database
-                    )
-
-                    elapsed_time = (
-                        time.perf_counter()
-                        - start_time
-                    )
-
-                    dataframe = pd.DataFrame(
-                        results,
-                        columns=columns
-                    )
-
-                    st.session_state.response = {
-                        "question": question,
-                        "sql": sql_query,
-                        "data": dataframe,
-                        "time": elapsed_time,
-                        "database": database
-                    }
-
-                else:
-
-                    st.code(
-                        sql_query,
-                        language="sql"
-                    )
-
-                    st.error(
-                        "Invalid or unsafe SQL query."
-                    )
+            st.session_state.response = {
+                "question": question,
+                "database": database,
+                "selected_tool": output["selected_tool"],
+                "result": output["result"]
+            }
 
         except Exception as error:
 
-            st.error(
-                f"Application error: {error}"
-            )
+            st.error(f"Agent error: {error}")
 
 
-# Display query results
+# Display stored results
 
 response = st.session_state.response
-
 
 if (
     response is not None
     and response["database"] == database
 ):
 
+    selected_tool = response["selected_tool"]
+
+    result = response["result"]
+
+    st.divider()
+
     st.caption(
         f"Results for: {response['question']}"
     )
 
-    st.subheader("Generated SQL")
+    TOOL_LABELS = {
+        "sql_query": "SQL Query Tool",
+        "schema_inspection": "Schema Inspection Tool",
+        "database_summary": "Database Summary Tool"
+    }
 
-    st.code(
-        response["sql"],
-        language="sql"
+    st.info(
+        "Selected AI Tool: "
+        + TOOL_LABELS.get(
+            selected_tool,
+            selected_tool
+        )
     )
 
-    st.success("SQL validation passed.")
 
-    st.caption(
-        f"Total processing time: "
-        f"{response['time']:.2f} seconds"
-    )
+    # Schema inspection results
 
-    dataframe = response["data"]
+    if selected_tool == "schema_inspection":
 
-    if dataframe.empty:
+        st.subheader("Database Structure")
 
-        st.info("No records found.")
-
-    else:
-
-        st.subheader("Query Results")
-
-        st.dataframe(dataframe)
-
-        st.caption(
-            f"{len(dataframe)} record(s) returned."
+        st.code(
+            result["schema"],
+            language="sql"
         )
 
-        # Automatic data visualization
 
-        visualize_data(dataframe)
+    # Database summary results
 
-        # CSV download
+    elif selected_tool == "database_summary":
 
-        csv_data = dataframe.to_csv(
-            index=False
-        ).encode("utf-8")
+        st.subheader("Database Summary")
+
+        st.metric(
+            "Total Tables",
+            result["total_tables"]
+        )
+
+        summary_dataframe = pd.DataFrame(
+            result["summary"]
+        )
+
+        st.dataframe(summary_dataframe)
+
+        visualize_data(summary_dataframe)
 
         st.download_button(
-            label="Download Results as CSV",
-            data=csv_data,
-            file_name="querymind_results.csv",
+            label="Download Database Summary",
+            data=summary_dataframe.to_csv(
+                index=False
+            ).encode("utf-8"),
+            file_name="database_summary.csv",
             mime="text/csv"
         )
+
+
+    # SQL query results
+
+    elif selected_tool == "sql_query":
+
+        if result["success"]:
+
+            st.subheader("Generated SQL")
+
+            st.code(
+                result["sql"],
+                language="sql"
+            )
+
+            st.success("SQL validation passed.")
+
+            dataframe = pd.DataFrame(
+                result["results"],
+                columns=result["columns"]
+            )
+
+            if dataframe.empty:
+
+                st.info("No records found.")
+
+            else:
+
+                st.subheader("Query Results")
+
+                st.dataframe(dataframe)
+
+                st.caption(
+                    f"{len(dataframe)} record(s) returned."
+                )
+
+                visualize_data(dataframe)
+
+                csv_data = dataframe.to_csv(
+                    index=False
+                ).encode("utf-8")
+
+                st.download_button(
+                    label="Download Results as CSV",
+                    data=csv_data,
+                    file_name=(
+                        f"querymind_{database}_results.csv"
+                    ),
+                    mime="text/csv"
+                )
+
+        else:
+
+            st.error(result["message"])
+
+
+        # AI agent performance
+
+        st.divider()
+
+        st.subheader("AI Agent Performance")
+
+        attempts = result["attempts"]
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric(
+            "Total Attempts",
+            len(attempts)
+        )
+
+        col2.metric(
+            "Retries",
+            max(0, len(attempts) - 1)
+        )
+
+        col3.metric(
+            "Final Status",
+            "Success" if result["success"] else "Failed"
+        )
+
+        col4.metric(
+            "SQL Agent Time",
+            f"{result['execution_time']:.2f}s"
+        )
+
+
+        # Agent execution history
+
+        with st.expander(
+            "Agent Execution History"
+        ):
+
+            for attempt in attempts:
+
+                st.markdown(
+                    f"**Attempt {attempt['attempt']}**"
+                )
+
+                st.code(
+                    attempt["sql"],
+                    language="sql"
+                )
+
+                if attempt["status"] == "success":
+
+                    st.success(
+                        "Query executed successfully."
+                    )
+
+                else:
+
+                    st.warning(
+                        attempt.get(
+                            "feedback",
+                            attempt["status"]
+                        )
+                    )
+
+
+# Footer
+
+st.divider()
+
+st.caption(
+    "QueryMind AI | Intelligent Database Analytics | "
+    "Agentic AI | Secure SQL Execution"
+)

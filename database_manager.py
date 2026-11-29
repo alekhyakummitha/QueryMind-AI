@@ -11,7 +11,8 @@ BASE_DIR = Path(__file__).resolve().parent
 
 DATABASES = {
     "sample": BASE_DIR / "querymind.db",
-    "olist": BASE_DIR / "olist.db"
+    "olist": BASE_DIR / "olist.db",
+    "weather": BASE_DIR / "weather.db"
 }
 
 

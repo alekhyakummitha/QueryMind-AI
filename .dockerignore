@@ -1,0 +1,16 @@
+
+.venv/
+__pycache__/
+.git/
+.env
+.env.*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.pyc
+*.log
+data/
+screenshots/
+.streamlit/secrets.toml
+.vscode/
